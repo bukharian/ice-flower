@@ -99,6 +99,42 @@ vec4 lookup(highp sampler2D s, int offset) {
     return source.replace("#version 430\n", common, 1)
 
 
+ANTIALIAS = """#version 300 es
+precision highp float;
+uniform sampler2D S;
+in vec2 uv;
+out vec4 o;
+
+float luma(vec3 color) {
+    return dot(color, vec3(.299, .587, .114));
+}
+
+void main() {
+    vec2 px = 1. / vec2(textureSize(S, 0));
+    vec3 center = texture(S, uv).rgb;
+    vec3 nw = texture(S, uv + vec2(-1., 1.) * px).rgb;
+    vec3 ne = texture(S, uv + vec2(1., 1.) * px).rgb;
+    vec3 sw = texture(S, uv + vec2(-1., -1.) * px).rgb;
+    vec3 se = texture(S, uv + vec2(1., -1.) * px).rgb;
+    float mid = luma(center), nwl = luma(nw), nel = luma(ne), swl = luma(sw), sel = luma(se);
+    float low = min(mid, min(min(nwl, nel), min(swl, sel)));
+    float high = max(mid, max(max(nwl, nel), max(swl, sel)));
+    if (high - low < max(.038, high * .16)) {
+        vec3 sharpened = center + .17 * (center - (nw + ne + sw + se) * .25);
+        o = vec4(clamp(sharpened, 0., 1.), 1.);
+        return;
+    }
+    vec2 direction = vec2(-((nwl + nel) - (swl + sel)), (nwl + swl) - (nel + sel));
+    float scale = max((nwl + nel + swl + sel) * .03125, .0078125);
+    direction = clamp(direction / (min(abs(direction.x), abs(direction.y)) + scale), -6., 6.) * px;
+    vec3 near = (texture(S, uv - direction / 6.).rgb + texture(S, uv + direction / 6.).rgb) * .5;
+    vec3 wide = near * .5 + .25 * (texture(S, uv - direction * .5).rgb + texture(S, uv + direction * .5).rgb);
+    float candidate = luma(wide);
+    o = vec4(candidate < low || candidate > high ? near : wide, 1.);
+}
+"""
+
+
 def export(source_path, target):
     spec = importlib.util.spec_from_file_location("ice_flower", source_path)
     original = importlib.util.module_from_spec(spec)
@@ -203,6 +239,11 @@ def export(source_path, target):
              "FROST_VS", "SPRITE_VS", "SPRITE_FS", "DOWN", "UP", "FINAL")
     for name in names:
         shader = web_shader(getattr(original, name))
+        if name == "FINAL":
+            shader = shader.replace("vec3(.85, .97, 1.12)*.24", "vec3(.79, 1.03, 1.20)*.29")
+            shader = shader.replace("x = 1.-exp(-1.45*c)", "x = 1.-exp(-1.55*c)")
+            shader = shader.replace("vec3(.0010, .0022, .0085)", "vec3(.0007, .0018, .0050)")
+            shader = shader.replace("1.-.55*dot", "1.-.39*dot")
         if name == "WORLD":
             shader = shader.replace("out vec4 o;", "uniform vec3 uTouch;\nout vec4 o;")
             shader = shader.replace(
@@ -218,6 +259,7 @@ def export(source_path, target):
     }
     // light of the crystal on the ice""",
             )
+            shader = shader.replace("vec3(.10, 1.0, .72)", "vec3(.14, 1.08, .86)")
         if name == "GEM":
             # Vary these loop bounds at runtime so drivers do not expand the
             # nested crystal ray tracer into a very large shader on startup.
@@ -236,6 +278,7 @@ def export(source_path, target):
             shader = shader.replace("col = C;", "col = C * uGain;")
             shader = shader.replace("gl_PointSize = uPointScale * 5.;", "gl_PointSize = uPointScale * 5.;\n    col *= uGain;")
         shaders[name] = shader
+    shaders["ANTIALIAS"] = ANTIALIAS
     manifest = dict(arrays=metadata, detail=detail, uniforms=uniform_names, shaders=shaders, fps=original.FPS,
                     frames=original.FRAMES, beats=original.BEATS, tFree=original.T_FREE,
                     solid=original.SOLID0, fieldEnd=original.FIELD_END, parts=len(parts),

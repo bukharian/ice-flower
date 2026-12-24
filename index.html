@@ -3,77 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Explore a frozen lake as a crystal lands, blooms, and wakes the northern lights.">
-  <meta name="theme-color" content="#08131f">
+  <meta name="description" content="A live animation of a crystal blooming on a frozen lake.">
+  <meta name="theme-color" content="#07121e">
   <title>Ice Flower</title>
   <link rel="icon" href="./frost.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./site.css?v=explore">
-  <script type="module" src="./animation.js?v=explore"></script>
+  <link rel="stylesheet" href="./site.css?v=clean">
+  <script type="module" src="./animation.js?v=clean"></script>
 </head>
 <body>
-  <main class="experience">
-    <section class="stage" aria-label="Live Ice Flower scene">
-      <div class="waiting-view" aria-hidden="true"></div>
-      <canvas width="960" height="540" tabindex="0" aria-label="Interactive frozen lake" aria-describedby="gesture-hint"></canvas>
-      <div class="edge-light" aria-hidden="true"></div>
-    </section>
-
-    <header class="masthead">
-      <div class="identity">
-        <h1>Ice Flower</h1>
-        <p>A crystal falls. A frozen lake comes alive.</p>
-      </div>
-      <nav class="scene-tools" aria-label="View controls">
-        <a href="https://github.com/koinoxlovesentropy/ice-flower" class="source">Source</a>
-        <button type="button" class="fullscreen" id="fullscreen" aria-label="Enter fullscreen" title="Fullscreen (F)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/></svg>
-        </button>
-      </nav>
-    </header>
-
-    <div class="scene-state">
-      <p class="load" id="status" role="status">Loading live scene…</p>
-      <p class="gesture" id="gesture-hint">Drag to orbit<span aria-hidden="true"> · </span>Scroll to zoom<span aria-hidden="true"> · </span>Tap the ice to ripple</p>
-    </div>
-
-    <section class="dock" aria-label="Explore Ice Flower">
-      <div class="dock-top">
-        <div class="moment">
-          <p id="moment-kicker">THE LOOP</p>
-          <h2 id="moment-title">Crystalfall</h2>
-          <p id="moment-detail">A crystal descends toward the ice.</p>
-        </div>
-        <div class="camera-tools">
-          <button type="button" id="overview" hidden title="Reset camera (Esc)">Reset view</button>
-          <button type="button" id="explore" aria-pressed="false" disabled>Explore lake</button>
-          <div id="zoom-tools" class="zoom-tools" hidden>
-            <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
-            <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
-          </div>
-        </div>
-      </div>
-      <fieldset disabled aria-label="Animation timeline">
-        <div class="timeline-row">
-          <button type="button" id="playback">Play</button>
-          <button type="button" id="restart" aria-label="Replay from start" title="Replay">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8a8 8 0 1 1-.6 7M5 3v5h5"/></svg>
-          </button>
-          <label class="timeline">
-            <span class="sr-only">Seek animation</span>
-            <input id="seek" type="range" min="0" max="16.37" value="0" step="0.01">
-          </label>
-          <span id="time" class="time" aria-hidden="true">0.0 s</span>
-        </div>
-        <nav class="moments" id="moments" aria-label="Jump to a moment">
-          <button type="button" data-moment="0" aria-current="step">Crystalfall</button>
-          <button type="button" data-moment="1">Bloom</button>
-          <button type="button" data-moment="2">The lake wakes</button>
-          <button type="button" data-moment="3">Aurora</button>
-          <button type="button" data-moment="4">Return</button>
-        </nav>
-      </fieldset>
-    </section>
+  <main>
+    <div class="backdrop" aria-hidden="true"></div>
+    <canvas width="1280" height="720" tabindex="0"
+      aria-label="Animated frozen lake" aria-describedby="controls"></canvas>
+    <p id="controls" class="sr-only">Drag or use the arrow keys to orbit. Scroll, pinch, or use plus and minus to zoom. Tap the ice to make a ripple. Space pauses or plays. R restarts. Escape resets the view. F toggles fullscreen.</p>
+    <p id="status" role="status">Loading scene…</p>
+    <noscript><p class="message">Enable JavaScript to view the animation.</p></noscript>
   </main>
-  <noscript><p class="no-script">Enable JavaScript to explore the live scene.</p></noscript>
 </body>
 </html>

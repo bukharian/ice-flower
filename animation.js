@@ -1,21 +1,6 @@
 const canvas = document.querySelector("canvas");
 const status = document.querySelector("#status");
-const playback = document.querySelector("#playback");
-const restart = document.querySelector("#restart");
-const seek = document.querySelector("#seek");
-const time = document.querySelector("#time");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const explore = document.querySelector("#explore");
-const overview = document.querySelector("#overview");
-const fullscreen = document.querySelector("#fullscreen");
-const chapterButtons = [...document.querySelectorAll("[data-moment]")];
-const chapters = [
-  { start: 0,     visit: 0.16, title: "Crystalfall",    detail: "A crystal descends toward the ice." },
-  { start: 0.60,  visit: 2.60, title: "Bloom",          detail: "Ice petals unfold from the impact." },
-  { start: 3.95,  visit: 5.35, title: "The lake wakes", detail: "A heartbeat sends flowers across the frozen surface." },
-  { start: 5.85,  visit: 8.30, title: "Aurora",         detail: "The northern lights spread above the lake." },
-  { start: 9.85,  visit: 11.4, title: "Return",         detail: "The petals dissolve into grains of light." },
-];
 
 async function fetchSceneBytes(path, onProgress) {
   const blockSize = 128 * 1024;
@@ -89,7 +74,7 @@ async function unpack(stream, arrays) {
 
 async function loadScene() {
   const [manifest, compressed] = await Promise.all([
-    fetch("./scene.json?v=explore"),
+    fetch("./scene.json?v=clean"),
     fetchSceneBytes("./core.bin.gz?v=explore", (percent) => {
       status.textContent = `Loading live scene… ${percent}%`;
     }),
@@ -196,15 +181,15 @@ async function makeRenderer(gl, scene, data) {
     };
   }
 
-  function target(w, h) {
+  function target(w, h, floatingPoint = hdr) {
     const tex = gl.createTexture();
     texture(0, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, hdr ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA,
-      hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, floatingPoint ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA,
+      floatingPoint ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
     const fb = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
@@ -247,7 +232,8 @@ async function makeRenderer(gl, scene, data) {
   const down = program("QUAD", "DOWN");
   const up = program("QUAD", "UP");
   const final = program("QUAD", "FINAL");
-  await prepare([world, gem, ice, grain, frost, sprite, down, up, final]);
+  const antialias = program("QUAD", "ANTIALIAS");
+  await prepare([world, gem, ice, grain, frost, sprite, down, up, final, antialias]);
 
   const fieldCount = data.field.length / 8;
   const poseWidth = data.poses.length / scene.frames;
@@ -275,15 +261,18 @@ async function makeRenderer(gl, scene, data) {
   const values = {};
   let targets = [];
   let color;
+  let graded;
   let mip;
   let blur;
   let particleScale = 1;
+  const renderBudgets = [970000, 680000, 465000, 335000];
+  let quality = 0;
 
   function resize() {
     const cssWidth = Math.max(1, canvas.clientWidth);
     const cssHeight = Math.max(1, canvas.clientHeight);
-    const scale = Math.min(devicePixelRatio, 1.25, Math.sqrt(335000 / (cssWidth * cssHeight)),
-      1056 / cssWidth, 810 / cssHeight);
+    const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(renderBudgets[quality] / (cssWidth * cssHeight)),
+      1540 / cssWidth, 1180 / cssHeight);
     const width = Math.max(1, Math.round(cssWidth * scale));
     const height = Math.max(1, Math.round(cssHeight * scale));
     if (color && canvas.width === width && canvas.height === height) return;
@@ -295,9 +284,10 @@ async function makeRenderer(gl, scene, data) {
     canvas.height = height;
     particleScale = Math.max(0.41, height / 1920);
     color = target(width, height);
+    graded = target(width, height, false);
     mip = Array.from({ length: 6 }, (_, i) => target(Math.max(1, width >> (i + 1)), Math.max(1, height >> (i + 1))));
     blur = mip.slice(0, -1).map(({ w, h }) => target(w, h));
-    targets = [color, ...mip, ...blur];
+    targets = [color, graded, ...mip, ...blur];
   }
 
   function drawIce(t, reflection) {
@@ -427,10 +417,15 @@ async function makeRenderer(gl, scene, data) {
       drawQuad();
       source = blur[i].tex;
     }
-    bindTarget(null);
+    bindTarget(graded);
     use(final, { S: 0, B: 1 });
     texture(0, color.tex);
     texture(1, source);
+    drawQuad();
+
+    bindTarget(null);
+    use(antialias, { S: 0 });
+    texture(0, graded.tex);
     drawQuad();
   }
 
@@ -523,262 +518,219 @@ async function makeRenderer(gl, scene, data) {
     grainCount = details.grains.length / 22;
     frostCount = details.frost.length / 4;
   }
-  return { render, setDetails, iceLocation };
+  function changeQuality(step) {
+    const next = clamp(quality + step, 0, renderBudgets.length - 1);
+    if (next === quality) return false;
+    quality = next;
+    return true;
+  }
+
+  return { render, setDetails, iceLocation, changeQuality };
 }
 
-const toggleFullscreen = async () => {
+async function toggleFullscreen() {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else await document.documentElement.requestFullscreen();
+    else if (document.fullscreenEnabled) await document.documentElement.requestFullscreen();
   } catch (error) {
     console.warn("Fullscreen is unavailable.", error);
   }
-};
-if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
-  fullscreen.addEventListener("click", toggleFullscreen);
-  document.addEventListener("fullscreenchange", () => {
-    fullscreen.setAttribute("aria-label", document.fullscreenElement ? "Exit fullscreen" : "Enter fullscreen");
-  });
-} else {
-  fullscreen.hidden = true;
 }
 
 async function start() {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, powerPreference: "high-performance" });
   if (!gl) throw new Error("This animation needs a browser with WebGL 2 enabled.");
   const { scene, data } = await loadScene();
-  status.textContent = "Preparing the live graphics…";
-  const { render, setDetails, iceLocation } = await makeRenderer(gl, scene, data);
+  status.textContent = "Preparing graphics…";
+  const { render, setDetails, iceLocation, changeQuality } = await makeRenderer(gl, scene, data);
   const duration = scene.frames / scene.fps;
-  const controls = document.querySelector("fieldset");
-  const zoomTools = document.querySelector("#zoom-tools");
-  const hint = document.querySelector("#gesture-hint");
   const camera = { yaw: 0, pitch: 0, zoom: 1 };
-  const noTouch = [0, 0, -1];
-  const touch = [...noTouch];
-  const touchedFor = 2.8;
-  let position = 0;
+  const destination = { ...camera };
+  const pointers = new Map();
+  const touch = [0, 0, -1];
+  const still = 2.6;
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+  let position = reducedMotion.matches ? still : 0;
   let started = 0;
   let touchStarted = -Infinity;
-  let playing = false;
-  let exploring = false;
-  let request = 0;
+  let lastTime = 0;
   let lastFrame = -1;
-  let lastMoment = -1;
+  let request = 0;
+  let playing = false;
   let lost = false;
-  let pointer = null;
-  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
-  function updateMoment() {
-    const current = chapters.findLastIndex((chapter) => position >= chapter.start);
-    if (current === lastMoment) return;
-    lastMoment = current;
-    const chapter = chapters[current];
-    document.querySelector("#moment-kicker").textContent = exploring ? "EXPLORE THE LAKE" : "THE LOOP";
-    document.querySelector("#moment-title").textContent = chapter.title;
-    document.querySelector("#moment-detail").textContent = chapter.detail;
-    chapterButtons.forEach((button, index) => {
-      if (index === current) button.setAttribute("aria-current", "step");
-      else button.removeAttribute("aria-current");
-    });
-  }
-
-  function display(now, force = false) {
-    if (lost) return;
-    const frame = Math.min(scene.frames - 1, Math.floor(position * scene.fps));
-    const age = Math.max(0, now - touchStarted) / 1000;
-    const ripple = age < touchedFor;
-    if (frame !== lastFrame || ripple || touch[2] >= 0 || force) {
-      touch[2] = ripple ? age : -1;
-      render(frame, camera, touch[2] >= 0 ? touch : noTouch);
-      lastFrame = frame;
-    }
-    seek.value = position;
-    time.textContent = position.toFixed(1) + " s";
-    updateMoment();
-  }
+  let forceRender = true;
+  let frameTime = 17;
+  let sampleCount = 0;
+  let pinchSize = 0;
 
   function requestTick() {
     if (!request && !lost) request = requestAnimationFrame(tick);
   }
 
+  function invalidate() {
+    forceRender = true;
+    requestTick();
+  }
+
   function tick(now) {
     request = 0;
     if (lost) return;
-    if (playing) position = (Math.max(0, now - started) / 1000) % duration;
-    display(now);
-    if (playing || touch[2] >= 0) requestTick();
+    const dt = lastTime ? Math.max(1, now - lastTime) : 16;
+    lastTime = now;
+    if (playing) {
+      position = (Math.max(0, now - started) / 1000) % duration;
+      frameTime += (Math.min(dt, 140) - frameTime) * .075;
+      if (++sampleCount >= 50) {
+        if (frameTime > 38) forceRender = changeQuality(1) || forceRender;
+        else if (frameTime < 19 && sampleCount >= 150) forceRender = changeQuality(-1) || forceRender;
+        sampleCount = frameTime > 38 || sampleCount >= 150 ? 0 : sampleCount;
+      }
+    }
+
+    let moving = false;
+    const easing = reducedMotion.matches ? 1 : 1 - Math.exp(-Math.min(dt, 65) / 48);
+    for (const key of ["yaw", "pitch", "zoom"]) {
+      const delta = destination[key] - camera[key];
+      if (delta === 0) continue;
+      camera[key] = Math.abs(delta) < .0005 ? destination[key] : camera[key] + delta * easing;
+      moving = true;
+    }
+
+    const frame = Math.min(scene.frames - 1, Math.floor(position * scene.fps));
+    const age = Math.max(0, now - touchStarted) / 1000;
+    const ripple = age < 2.8;
+    if (forceRender || frame !== lastFrame || moving || ripple || touch[2] >= 0) {
+      touch[2] = ripple ? age : -1;
+      render(frame, camera, touch);
+      lastFrame = frame;
+      forceRender = false;
+    }
+    if (playing || moving || ripple) requestTick();
   }
 
   function setPlaying(value) {
     playing = value;
-    playback.textContent = playing ? "Pause" : "Play";
     if (playing) {
       started = performance.now() - position * 1000;
+      lastTime = 0;
+      frameTime = 17;
+      sampleCount = 0;
       requestTick();
     }
   }
 
-  function goTo(value) {
-    position = clamp(value, 0, duration);
-    const now = performance.now();
-    started = now - position * 1000;
-    display(now, true);
-  }
-
   function resetCamera() {
-    camera.yaw = 0;
-    camera.pitch = 0;
-    camera.zoom = 1;
+    Object.assign(destination, { yaw: 0, pitch: 0, zoom: 1 });
+    requestTick();
   }
 
-  function setExplore(value) {
-    exploring = value;
-    explore.setAttribute("aria-pressed", String(exploring));
-    explore.textContent = exploring ? "Resume loop" : "Explore lake";
-    overview.hidden = !exploring;
-    zoomTools.hidden = !exploring;
-    lastMoment = -1;
-    updateMoment();
+  function orbit(dx, dy) {
+    destination.yaw -= dx;
+    destination.pitch = clamp(destination.pitch + dy, -.8, .7);
+    requestTick();
   }
 
-  function enterExplore(jump = false) {
-    if (!exploring) {
-      setPlaying(false);
-      setExplore(true);
-      if (jump && (position < 1.3 || position > 10)) goTo(chapters[3].visit);
-    }
+  function zoom(factor) {
+    destination.zoom = clamp(destination.zoom * factor, .62, 1.55);
+    requestTick();
   }
 
-  function resumeLoop() {
-    resetCamera();
-    setExplore(false);
-    display(performance.now(), true);
-    setPlaying(true);
-  }
-
-  function moveCamera(dx, dy) {
-    enterExplore();
-    camera.yaw -= dx;
-    camera.pitch = clamp(camera.pitch + dy, -0.8, 0.7);
-    display(performance.now(), true);
-  }
-
-  function zoomBy(factor) {
-    enterExplore();
-    camera.zoom = clamp(camera.zoom * factor, 0.62, 1.55);
-    display(performance.now(), true);
-  }
-
-  function rippleAt(event) {
+  function rippleAt(x, y) {
     const rect = canvas.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width * 2 - 1;
-    const y = 1 - (event.clientY - rect.top) / rect.height * 2;
-    const location = iceLocation(x, y);
+    const location = iceLocation((x - rect.left) / rect.width * 2 - 1, 1 - (y - rect.top) / rect.height * 2);
     if (!location) return;
     [touch[0], touch[1]] = location;
     touchStarted = performance.now();
     requestTick();
   }
 
+  function distanceBetweenPointers() {
+    const [a, b] = pointers.values();
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
   canvas.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || pointer) return;
+    if (event.button !== 0 || pointers.size >= 2) return;
     canvas.setPointerCapture(event.pointerId);
-    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false };
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, dragged: false });
+    if (pointers.size === 2) {
+      for (const pointer of pointers.values()) pointer.dragged = true;
+      pinchSize = distanceBetweenPointers();
+    }
   });
   canvas.addEventListener("pointermove", (event) => {
-    if (pointer?.id !== event.pointerId) return;
+    const pointer = pointers.get(event.pointerId);
+    if (!pointer) return;
     const dx = event.clientX - pointer.x;
     const dy = event.clientY - pointer.y;
-    if (!pointer.dragged && Math.hypot(dx, dy) < 5) return;
-    pointer.dragged = true;
+    if (pointers.size === 1 && !pointer.dragged && Math.hypot(dx, dy) < 5) return;
+    Object.assign(pointer, { x: event.clientX, y: event.clientY, dragged: true });
     canvas.dataset.dragging = "true";
-    pointer.x = event.clientX;
-    pointer.y = event.clientY;
-    moveCamera(dx * 0.006, dy * 0.004);
+    if (pointers.size === 2) {
+      const current = distanceBetweenPointers();
+      if (current > 4 && pinchSize > 4) zoom(pinchSize / current);
+      pinchSize = current;
+    } else {
+      orbit(dx * .005, dy * .0035);
+    }
   });
   canvas.addEventListener("pointerup", (event) => {
-    if (pointer?.id !== event.pointerId) return;
-    if (!pointer.dragged) rippleAt(event);
-    pointer = null;
-    delete canvas.dataset.dragging;
+    const pointer = pointers.get(event.pointerId);
+    if (pointer && !pointer.dragged) rippleAt(event.clientX, event.clientY);
+    pointers.delete(event.pointerId);
+    if (!pointers.size) delete canvas.dataset.dragging;
   });
-  canvas.addEventListener("lostpointercapture", () => {
-    pointer = null;
-    delete canvas.dataset.dragging;
+  canvas.addEventListener("lostpointercapture", (event) => {
+    pointers.delete(event.pointerId);
+    if (!pointers.size) delete canvas.dataset.dragging;
   });
+  canvas.addEventListener("dblclick", resetCamera);
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
-    zoomBy(Math.exp(clamp(event.deltaY, -140, 140) * 0.0025));
+    zoom(Math.exp(clamp(event.deltaY, -120, 120) * .0019));
   }, { passive: false });
-  canvas.addEventListener("keydown", (event) => {
-    const direction = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.10], ArrowDown: [0, -0.10] }[event.key];
+
+  document.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const direction = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .10], ArrowDown: [0, -.10] }[event.key];
     if (direction) {
       event.preventDefault();
-      moveCamera(...direction);
-    } else if (event.key === "+" || event.key === "-") {
+      orbit(...direction);
+    } else if (event.key === "+" || event.key === "=" || event.key === "-") {
       event.preventDefault();
-      zoomBy(event.key === "+" ? 0.86 : 1.16);
+      zoom(event.key === "-" ? 1.14 : .88);
+    } else if (!event.repeat) {
+      if (event.code === "Space") {
+        event.preventDefault();
+        setPlaying(!playing);
+      } else if (event.key === "Escape") {
+        resetCamera();
+      } else if (event.key.toLowerCase() === "r") {
+        resetCamera();
+        position = 0;
+        started = performance.now();
+        invalidate();
+      } else if (event.key.toLowerCase() === "f") {
+        toggleFullscreen();
+      }
     }
   });
-  document.addEventListener("keydown", (event) => {
-    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "Escape" && exploring) {
-      resetCamera();
-      display(performance.now(), true);
-    } else if (event.key.toLowerCase() === "f" && !fullscreen.hidden) {
-      toggleFullscreen();
-    } else if (event.code === "Space" && !event.target.closest?.("button, input, a")) {
-      event.preventDefault();
-      if (playing) setPlaying(false);
-      else resumeLoop();
-    }
-  });
-
-  seek.max = duration;
-  seek.addEventListener("input", () => goTo(Number(seek.value)));
-  playback.addEventListener("click", () => playing ? setPlaying(false) : resumeLoop());
-  restart.addEventListener("click", () => {
-    goTo(0);
-    resumeLoop();
-  });
-  explore.addEventListener("click", () => exploring ? resumeLoop() : enterExplore(true));
-  overview.addEventListener("click", () => {
-    resetCamera();
-    display(performance.now(), true);
-  });
-  document.querySelector("#zoom-in").addEventListener("click", () => zoomBy(0.82));
-  document.querySelector("#zoom-out").addEventListener("click", () => zoomBy(1.22));
-  chapterButtons.forEach((button, index) => button.addEventListener("click", () => {
-    enterExplore();
-    resetCamera();
-    goTo(chapters[index].visit);
-  }));
 
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     lost = true;
     setPlaying(false);
-    controls.disabled = true;
-    explore.disabled = true;
-    overview.disabled = true;
-    zoomTools.hidden = true;
     status.hidden = false;
-    status.textContent = "The graphics connection was interrupted. Reload this page to restart.";
+    status.textContent = "Graphics interrupted. Reload to restart.";
   });
   canvas.addEventListener("webglcontextrestored", () => location.reload());
-  new ResizeObserver(() => display(performance.now(), true)).observe(canvas);
-  reducedMotion.addEventListener("change", (event) => {
-    if (event.matches) setPlaying(false);
+  new ResizeObserver(invalidate).observe(canvas);
+  reducedMotion.addEventListener("change", ({ matches }) => {
+    if (matches) setPlaying(false);
   });
 
-  if (matchMedia("(pointer: coarse)").matches) {
-    hint.textContent = "Drag to orbit · Tap the ice to ripple · Explore to zoom";
-  }
-  display(performance.now(), true);
+  render(Math.floor(position * scene.fps), camera, touch);
   canvas.dataset.rendering = "ready";
-  controls.disabled = false;
-  explore.disabled = false;
   status.hidden = true;
   setPlaying(!reducedMotion.matches);
 
@@ -787,7 +739,7 @@ async function start() {
     .then((details) => {
       if (lost) return;
       setDetails(details);
-      display(performance.now(), true);
+      invalidate();
     })
     .catch((error) => console.warn("The optional high-density particles could not be loaded.", error));
 }
@@ -795,6 +747,6 @@ async function start() {
 start().catch((error) => {
   console.error(error);
   status.textContent = error.message.startsWith("This animation") ? error.message :
-    "The live scene could not start. Reload to try again.";
+    "The scene could not start. Reload to try again.";
   canvas.dataset.rendering = "error";
 });
