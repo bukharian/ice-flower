@@ -263,10 +263,12 @@ def export(source_path, target):
         startup.append([f"./{name}", len(payload)])
     html_path = target / "index.html"
     html = html_path.read_text(encoding="utf-8-sig")
-    preloads = "\n".join(f'  <link rel="preload" as="fetch" href="{name}" crossorigin>'
-                         for name in ["./scene.json?v=startup", *(url for url, _ in startup)])
+    preloads = ['  <link rel="preload" as="fetch" href="./scene.json?v=startup" crossorigin fetchpriority="high">']
+    preloads.extend(f'  <link rel="preload" as="fetch" href="{url}" crossorigin fetchpriority="low">'
+                    for url, _ in startup)
+    preload_html = "\n".join(preloads)
     html = re.sub(r"(<!-- scene preloads -->).*?(<!-- end scene preloads -->)",
-                  lambda match: f"{match[1]}\n{preloads}\n  {match[2]}", html, flags=re.S)
+                  lambda match: f"{match[1]}\n{preload_html}\n  {match[2]}", html, flags=re.S)
     html_path.write_text(html, encoding="utf-8")
 
     shaders = {}
