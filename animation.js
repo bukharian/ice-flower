@@ -66,71 +66,121 @@ async function unpack(stream, arrays) {
     const mantissa = value & 1023;
     return exp === 0 ? sign * mantissa * 2 ** -24 : sign * (1024 + mantissa) * 2 ** (exp - 25);
   }
-  return Object.fromEntries(Object.entries(arrays).map(([name, [offset, length, wordSize]]) =>
-    [name, wordSize === 2
-      ? Float32Array.from(new Uint16Array(bytes, offset, length), halfToFloat)
-      : new Float32Array(bytes.slice(offset, offset + length * 4))]));
-}
 
-async function loadScene() {
-  const [manifest, compressed] = await Promise.all([
-    fetch("./scene.json?v=clean"),
-    fetchSceneBytes("./core.bin.gz?v=explore", (percent) => {
-      status.textContent = `Loading live scene… ${percent}%`;
-    }),
-  ]);
-  if (!manifest.ok) throw new Error("The scene files could not be loaded.");
-  const scene = await manifest.json();
-  return { scene, data: await unpack(compressed, scene.arrays) };
-}
-
-async function makeRenderer(gl, scene, data) {
-  const shaders = scene.shaders;
-  const vertex = gl.VERTEX_SHADER;
-  const fragment = gl.FRAGMENT_SHADER;
-  const empty = gl.createVertexArray();
-  const parallel = gl.getExtension("KHR_parallel_shader_compile");
-  const hdr = Boolean(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
-  const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-
-  function compile(type, name, source) {
-    const shader = gl.createShader(type);
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    return { shader, name };
+  function decode([offset, length, wordSize, columns, codec]) {
+    const Word = wordSize === 2 ? Uint16Array : Uint32Array;
+    if (codec === "raw") return new Word(bytes.slice(offset, offset + length * wordSize));
+    const packed = new Uint8Array(bytes, offset, length * wordSize);
+    const words = new Word(length);
+    const rows = length / columns;
+    for (let col = 0; col < columns; col++) {
+      const first = col * wordSize * rows;
+      let previous = 0;
+      for (let row = 0; row < rows; row++) {
+        let value = packed[first + row] | packed[first + rows + row] << 8;
+        if (wordSize === 4) value |= packed[first + 2 * rows + row] << 16 | packed[first + 3 * rows + row] << 24;
+        if (codec === "delta" && row) value = previous + ((value >>> 1) ^ -(value & 1));
+        const index = row * columns + col;
+        words[index] = value;
+        previous = words[index];
+      }
+    }
+    return words;
   }
 
-  function program(vs, fs) {
+  return Object.fromEntries(Object.entries(arrays).map(([name, spec]) => {
+    const words = decode(spec);
+    return [name, spec[2] === 2 ? Float32Array.from(words, halfToFloat) : new Float32Array(words.buffer)];
+  }));
+}
+
+async function fetchStartupParts(files) {
+  const size = files.reduce((sum, [, length]) => sum + length, 0);
+  let loaded = 0;
+  const parts = await Promise.all(files.map(async ([url, length]) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(85000), cache: attempt ? "reload" : "default" });
+        if (!response.ok) throw new Error(`Could not load scene part (${response.status}).`);
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength !== length) throw new Error("A scene part was incomplete.");
+        loaded += length;
+        status.textContent = `Loading scene… ${Math.floor(100 * loaded / size)}%`;
+        return bytes;
+      } catch (error) {
+        if (attempt === 1) throw error;
+      }
+    }
+  }));
+  status.textContent = "Preparing graphics…";
+  return new Blob(parts).stream();
+}
+
+async function loadScene(gl) {
+  const response = await fetch("./scene.json?v=startup");
+  if (!response.ok) throw new Error("The scene files could not be loaded.");
+  const scene = await response.json();
+  const [data, programs] = await Promise.all([
+    fetchStartupParts(scene.startup).then((stream) => unpack(stream, scene.arrays)),
+    preparePrograms(gl, scene.shaders),
+  ]);
+  return { scene, data, programs };
+}
+
+async function preparePrograms(gl, shaders) {
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  const compiled = new Map();
+  function compile(type, name) {
+    if (compiled.has(name)) return compiled.get(name);
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, shaders[name]);
+    gl.compileShader(shader);
+    const result = { shader, name };
+    compiled.set(name, result);
+    return result;
+  }
+
+  const definitions = {
+    world: ["QUAD", "WORLD"], gem: ["QUAD", "GEM"], ice: ["ICE_VS", "ICE_FS"],
+    grain: ["GRAIN_VS", "GRAIN_FS"], frost: ["FROST_VS", "GRAIN_FS"], sprite: ["SPRITE_VS", "SPRITE_FS"],
+    down: ["QUAD", "DOWN"], up: ["QUAD", "UP"], final: ["QUAD", "FINAL"], antialias: ["QUAD", "ANTIALIAS"],
+  };
+  const programs = Object.fromEntries(Object.entries(definitions).map(([name, [vs, fs]]) => {
     const handle = gl.createProgram();
-    const v = compile(vertex, vs, shaders[vs]);
-    const f = compile(fragment, fs, shaders[fs]);
+    const v = compile(gl.VERTEX_SHADER, vs);
+    const f = compile(gl.FRAGMENT_SHADER, fs);
     gl.attachShader(handle, v.shader);
     gl.attachShader(handle, f.shader);
     gl.linkProgram(handle);
-    return { handle, v, f, uniforms: new Map() };
-  }
+    return [name, { handle, v, f, uniforms: new Map() }];
+  }));
 
-  async function prepare(programs) {
-    if (parallel) {
-      while (programs.some(({ handle }) => !gl.getProgramParameter(handle, parallel.COMPLETION_STATUS_KHR))) {
-        if (gl.isContextLost()) throw new Error("The graphics connection was interrupted.");
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
-    }
-    for (const p of programs) {
-      const { handle, v, f, uniforms } = p;
-      if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) {
-        const details = [v, f].map(({ shader, name }) => name + ": " + gl.getShaderInfoLog(shader)).join("\n");
-        throw new Error(details + "\n" + gl.getProgramInfoLog(handle));
-      }
-      gl.deleteShader(v.shader);
-      gl.deleteShader(f.shader);
-      for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_UNIFORMS); i++) {
-        const { name, type } = gl.getActiveUniform(handle, i);
-        uniforms.set(name.replace(/\[0\]$/, ""), { at: gl.getUniformLocation(handle, name), type });
-      }
+  const linked = Object.values(programs);
+  if (parallel) {
+    while (linked.some(({ handle }) => !gl.getProgramParameter(handle, parallel.COMPLETION_STATUS_KHR))) {
+      if (gl.isContextLost()) throw new Error("The graphics connection was interrupted.");
+      await new Promise((resolve) => setTimeout(resolve, 30));
     }
   }
+  for (const { handle, v, f, uniforms } of linked) {
+    if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) {
+      const details = [v, f].map(({ shader, name }) => name + ": " + gl.getShaderInfoLog(shader)).join("\n");
+      throw new Error(details + "\n" + gl.getProgramInfoLog(handle));
+    }
+    for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_UNIFORMS); i++) {
+      const { name, type } = gl.getActiveUniform(handle, i);
+      uniforms.set(name.replace(/\[0\]$/, ""), { at: gl.getUniformLocation(handle, name), type });
+    }
+  }
+  for (const { shader } of compiled.values()) gl.deleteShader(shader);
+  return programs;
+}
+
+function makeRenderer(gl, scene, data, programs) {
+  const { world, gem, ice, grain, frost, sprite, down, up, final, antialias } = programs;
+  const empty = gl.createVertexArray();
+  const hdr = Boolean(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
+  const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
 
   function set(p, name, value) {
     const u = p.uniforms.get(name);
@@ -223,18 +273,6 @@ async function makeRenderer(gl, scene, data) {
     return { vao, buffer };
   }
 
-  const world = program("QUAD", "WORLD");
-  const gem = program("QUAD", "GEM");
-  const ice = program("ICE_VS", "ICE_FS");
-  const grain = program("GRAIN_VS", "GRAIN_FS");
-  const frost = program("FROST_VS", "GRAIN_FS");
-  const sprite = program("SPRITE_VS", "SPRITE_FS");
-  const down = program("QUAD", "DOWN");
-  const up = program("QUAD", "UP");
-  const final = program("QUAD", "FINAL");
-  const antialias = program("QUAD", "ANTIALIAS");
-  await prepare([world, gem, ice, grain, frost, sprite, down, up, final, antialias]);
-
   const fieldCount = data.field.length / 8;
   const poseWidth = data.poses.length / scene.frames;
   const shardWidth = data.shards.length / scene.frames;
@@ -265,14 +303,14 @@ async function makeRenderer(gl, scene, data) {
   let mip;
   let blur;
   let particleScale = 1;
-  const renderBudgets = [970000, 680000, 465000, 335000];
+  const renderBudgets = [1500000, 970000, 680000, 465000, 335000];
   let quality = 0;
 
   function resize() {
     const cssWidth = Math.max(1, canvas.clientWidth);
     const cssHeight = Math.max(1, canvas.clientHeight);
     const scale = Math.min(devicePixelRatio, 1.5, Math.sqrt(renderBudgets[quality] / (cssWidth * cssHeight)),
-      1540 / cssWidth, 1180 / cssHeight);
+      1920 / cssWidth, 1450 / cssHeight);
     const width = Math.max(1, Math.round(cssWidth * scale));
     const height = Math.max(1, Math.round(cssHeight * scale));
     if (color && canvas.width === width && canvas.height === height) return;
@@ -477,7 +515,8 @@ async function makeRenderer(gl, scene, data) {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (t < 1.8 || t > scene.solid - 0.1) {
       use(gem, { ...values, HI: 1, MK: 0.30, SA: t < 6 ? 1 - ramp(1.15, 1.75, t) : -1,
-        PL: data.body, uBounces: 4, uSamples: 2, SH: data.shards.subarray(frame * shardWidth, (frame + 1) * shardWidth) });
+        PL: data.body, uBounces: quality === 0 ? 6 : 4, uSamples: quality === 0 ? 4 : 2,
+        uBudSteps: quality === 0 ? 48 : 32, SH: data.shards.subarray(frame * shardWidth, (frame + 1) * shardWidth) });
       drawQuad();
     }
 
@@ -540,9 +579,8 @@ async function toggleFullscreen() {
 async function start() {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, powerPreference: "high-performance" });
   if (!gl) throw new Error("This animation needs a browser with WebGL 2 enabled.");
-  const { scene, data } = await loadScene();
-  status.textContent = "Preparing graphics…";
-  const { render, setDetails, iceLocation, changeQuality } = await makeRenderer(gl, scene, data);
+  const { scene, data, programs } = await loadScene(gl);
+  const { render, setDetails, iceLocation, changeQuality } = makeRenderer(gl, scene, data, programs);
   const duration = scene.frames / scene.fps;
   const camera = { yaw: 0, pitch: 0, zoom: 1 };
   const destination = { ...camera };
@@ -734,7 +772,7 @@ async function start() {
   status.hidden = true;
   setPlaying(!reducedMotion.matches);
 
-  fetchSceneBytes("./detail.bin.gz?v=explore")
+  fetchSceneBytes("./detail-packed.bin.gz")
     .then((stream) => unpack(stream, scene.detail))
     .then((details) => {
       if (lost) return;

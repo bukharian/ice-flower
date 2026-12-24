@@ -217,22 +217,57 @@ def export(source_path, target):
         "shards": shards, "spriteOffsets": offsets, "sprites": np.concatenate(sprites),
         "spriteWorld": np.concatenate(sprite_world),
     }
-    def pack(filename, values):
-        metadata = {}
-        with (target / filename).open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", compresslevel=6, mtime=0) as out:
-            cursor = 0
-            for name, value in values.items():
-                use_half = name in {"grains", "frost", "snow", "where", "poses", "sprites", "spriteWorld"}
-                data = np.asarray(value, dtype="<f2" if use_half else "<f4").ravel()
-                metadata[name] = [cursor, len(data), 2 if use_half else 4]
-                out.write(data.tobytes())
-                cursor += data.nbytes
-        return metadata
+    widths = dict(triangles=36, parts=4, field=8, where=3, body=4, grains=22, frost=4,
+                  snow=12, frames=len(frames[0]), poses=len(poses[0]), shards=len(shards[0]),
+                  spriteOffsets=1, sprites=8, spriteWorld=4)
+    half_precision = {"grains", "frost", "snow", "where", "poses", "sprites", "spriteWorld"}
+    temporal = {"where", "frost", "frames", "poses", "shards", "spriteOffsets"}
+    separated = {"field", "snow", "sprites", "spriteWorld"}
 
-    detail = pack("detail.bin.gz", {key: arrays[key] for key in ("grains", "frost")})
+    def pack(values, detail=False):
+        metadata, chunks, cursor = {}, [], 0
+        for name, value in values.items():
+            word_size = 2 if name in half_precision else 4
+            width = widths[name]
+            data = np.asarray(value, dtype=f"<f{word_size}").reshape(-1, width)
+            codec = "raw"
+            if name in temporal or name in separated or (detail and name == "grains"):
+                # Reorder the original float bits by column and significance.
+                # For moving columns, store modular deltas since neighbors repeat.
+                columns = data.view(f"<u{word_size}").T.copy()
+                if name in temporal:
+                    codec = "delta"
+                    delta = columns[:, 1:] - columns[:, :-1]
+                    columns[:, 1:] = (delta << 1) ^ (0 - (delta >> (word_size * 8 - 1)))
+                else:
+                    codec = "shuffle"
+                payload = columns.view("u1").reshape(width, len(data), word_size).transpose(0, 2, 1).tobytes()
+            else:
+                payload = data.tobytes()
+            metadata[name] = [cursor, data.size, word_size, width, codec]
+            chunks.append(payload)
+            cursor += len(payload)
+        return metadata, gzip.compress(b"".join(chunks), compresslevel=8, mtime=0)
+
+    detail, detail_payload = pack({key: arrays[key] for key in ("grains", "frost")}, detail=True)
+    (target / "detail-packed.bin.gz").write_bytes(detail_payload)
     arrays["grains"] = arrays["grains"][:6000]
     arrays["frost"] = arrays["frost"][::7]
-    metadata = pack("core.bin.gz", arrays)
+    metadata, core_payload = pack(arrays)
+    part_size = 112 * 1024
+    startup = []
+    for index, offset in enumerate(range(0, len(core_payload), part_size)):
+        name = f"core-packed-{index}.bin"
+        payload = core_payload[offset:offset + part_size]
+        (target / name).write_bytes(payload)
+        startup.append([f"./{name}", len(payload)])
+    html_path = target / "index.html"
+    html = html_path.read_text(encoding="utf-8-sig")
+    preloads = "\n".join(f'  <link rel="preload" as="fetch" href="{name}" crossorigin>'
+                         for name in ["./scene.json?v=startup", *(url for url, _ in startup)])
+    html = re.sub(r"(<!-- scene preloads -->).*?(<!-- end scene preloads -->)",
+                  lambda match: f"{match[1]}\n{preloads}\n  {match[2]}", html, flags=re.S)
+    html_path.write_text(html, encoding="utf-8")
 
     shaders = {}
     names = ("QUAD", "WORLD", "GEM", "ICE_VS", "ICE_FS", "GRAIN_VS", "GRAIN_FS",
@@ -263,10 +298,10 @@ def export(source_path, target):
         if name == "GEM":
             # Vary these loop bounds at runtime so drivers do not expand the
             # nested crystal ray tracer into a very large shader on startup.
-            shader = shader.replace("uniform mat3 CR;", "uniform mat3 CR;\nuniform int uBounces, uSamples;")
+            shader = shader.replace("uniform mat3 CR;", "uniform mat3 CR;\nuniform int uBounces, uSamples, uBudSteps;")
             shader = shader.replace("b<6; b++", "b<uBounces; b++")
             shader = shader.replace("i<4; i++) {\n        vec2 j", "i<uSamples; i++) {\n        vec2 j")
-            shader = shader.replace("b<2 ? 56 : 22", "b<2 ? 32 : 12")
+            shader = shader.replace("b<2 ? 56 : 22", "b<2 ? uBudSteps : (uBudSteps*3)/8")
             shader = shader.replace("o = s*.25", "o = (s/float(uSamples))")
         if name in {"GRAIN_VS", "FROST_VS", "SPRITE_VS"}:
             shader = shader.replace("out vec3 col;", "uniform float uPointScale;\nout vec3 col;")
@@ -279,7 +314,7 @@ def export(source_path, target):
             shader = shader.replace("gl_PointSize = uPointScale * 5.;", "gl_PointSize = uPointScale * 5.;\n    col *= uGain;")
         shaders[name] = shader
     shaders["ANTIALIAS"] = ANTIALIAS
-    manifest = dict(arrays=metadata, detail=detail, uniforms=uniform_names, shaders=shaders, fps=original.FPS,
+    manifest = dict(arrays=metadata, detail=detail, startup=startup, uniforms=uniform_names, shaders=shaders, fps=original.FPS,
                     frames=original.FRAMES, beats=original.BEATS, tFree=original.T_FREE,
                     solid=original.SOLID0, fieldEnd=original.FIELD_END, parts=len(parts),
                     mirrors=[original.curve(i / original.FPS, (3.2, .17), (6.2, .42),
