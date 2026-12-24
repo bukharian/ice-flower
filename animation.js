@@ -6,11 +6,11 @@ const seek = document.querySelector("#seek");
 const time = document.querySelector("#time");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-async function fetchSceneBytes() {
-  const blockSize = 256 * 1024;
+async function fetchSceneBytes(path, onProgress) {
+  const blockSize = 128 * 1024;
   const request = (index, signal) => {
     const begin = index * blockSize;
-    return fetch(`./scene.bin.gz?block=${index}`, {
+    return fetch(`${path}?block=${index}`, {
       headers: { Range: `bytes=${begin}-${begin + blockSize - 1}` },
       signal,
     });
@@ -19,7 +19,7 @@ async function fetchSceneBytes() {
   async function block(index) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await request(index, AbortSignal.timeout(24000));
+        const response = await request(index, AbortSignal.timeout(85000));
         if (response.status === 206) {
           const bytes = await response.arrayBuffer();
           return { bytes, range: response.headers.get("Content-Range") };
@@ -55,22 +55,37 @@ async function fetchSceneBytes() {
       }
       result.set(new Uint8Array(part.bytes), from);
       loaded += part.bytes.byteLength;
-      status.textContent = `Loading live scene… ${Math.floor(100 * loaded / size)}%`;
+      onProgress?.(Math.floor(100 * loaded / size));
     }
   }
   await Promise.all(Array.from({ length: Math.min(12, count - 1) }, download));
   return new Blob([result]).stream();
 }
 
+async function unpack(stream, arrays) {
+  const bytes = await new Response(stream.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  function halfToFloat(value) {
+    const sign = value & 0x8000 ? -1 : 1;
+    const exp = (value >> 10) & 31;
+    const mantissa = value & 1023;
+    return exp === 0 ? sign * mantissa * 2 ** -24 : sign * (1024 + mantissa) * 2 ** (exp - 25);
+  }
+  return Object.fromEntries(Object.entries(arrays).map(([name, [offset, length, wordSize]]) =>
+    [name, wordSize === 2
+      ? Float32Array.from(new Uint16Array(bytes, offset, length), halfToFloat)
+      : new Float32Array(bytes.slice(offset, offset + length * 4))]));
+}
+
 async function loadScene() {
-  const [manifest, compressed] = await Promise.all([fetch("./scene.json"), fetchSceneBytes()]);
+  const [manifest, compressed] = await Promise.all([
+    fetch("./scene.json?v=progressive"),
+    fetchSceneBytes("./core.bin.gz", (percent) => {
+      status.textContent = `Loading live scene… ${percent}%`;
+    }),
+  ]);
   if (!manifest.ok) throw new Error("The scene files could not be loaded.");
   const scene = await manifest.json();
-  const bytes = await new Response(compressed.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-  const data = Object.fromEntries(Object.entries(scene.arrays).map(
-    ([name, [offset, length]]) => [name, new Float32Array(bytes, offset * 4, length)],
-  ));
-  return { scene, data };
+  return { scene, data: await unpack(compressed, scene.arrays) };
 }
 
 async function makeRenderer(gl, scene, data) {
@@ -227,10 +242,10 @@ async function makeRenderer(gl, scene, data) {
   const poseWidth = data.poses.length / scene.frames;
   const shardWidth = data.shards.length / scene.frames;
   const iceVertices = Math.max(...Array.from({ length: scene.parts }, (_, i) => data.parts[i * 4 + 1])) * 3;
-  const grainCount = data.grains.length / 22;
-  const frostCount = data.frost.length / 4;
-  const grainGeometry = geometry(grain, data.grains, [["a", 4], ["b", 4], ["c", 4], ["e", 4], ["n1", 3], ["n2", 3]]);
-  const frostGeometry = geometry(frost, data.frost, [["a", 4]]);
+  let grainCount = data.grains.length / 22;
+  let frostCount = data.frost.length / 4;
+  let grainGeometry = geometry(grain, data.grains, [["a", 4], ["b", 4], ["c", 4], ["e", 4], ["n1", 3], ["n2", 3]]);
+  let frostGeometry = geometry(frost, data.frost, [["a", 4]]);
   const sprites = new Float32Array(4800 * 8);
   const spriteGeometry = geometry(sprite, sprites.byteLength, [["a", 4], ["b", 4]], gl.DYNAMIC_DRAW);
   const triangles = lookup(data.triangles);
@@ -297,7 +312,7 @@ async function makeRenderer(gl, scene, data) {
 
   function drawGrains(t, mirror, dim) {
     use(grain, { ...values, RING: values.RA > 0.015 ? values.RING : -50, PL: data.body,
-      gPose: 3, gField: 4, uPointScale: particleScale, uGain: 3.2 });
+      gPose: 3, gField: 4, uPointScale: particleScale, uGain: grainCount > 6000 ? 3.2 : 15 });
     gl.bindVertexArray(grainGeometry.vao);
     for (const [mode, active] of [[0, t < 1.7], [1, t > 0.62]]) {
       if (!active) continue;
@@ -415,7 +430,7 @@ async function makeRenderer(gl, scene, data) {
     }
 
     gl.blendFunc(gl.ONE, gl.ONE);
-    use(frost, { ...values, uPointScale: particleScale, uGain: 2.1 });
+    use(frost, { ...values, uPointScale: particleScale, uGain: frostCount === data.frost.length / 4 ? 8 : 2.1 });
     gl.bindVertexArray(frostGeometry.vao);
     gl.drawArrays(gl.POINTS, 0, frostCount);
 
@@ -440,7 +455,18 @@ async function makeRenderer(gl, scene, data) {
     return u * u * (3 - 2 * u);
   }
 
-  return render;
+  function setDetails(details) {
+    for (const old of [grainGeometry, frostGeometry]) {
+      gl.deleteBuffer(old.buffer);
+      gl.deleteVertexArray(old.vao);
+    }
+    grainGeometry = geometry(grain, details.grains,
+      [["a", 4], ["b", 4], ["c", 4], ["e", 4], ["n1", 3], ["n2", 3]]);
+    frostGeometry = geometry(frost, details.frost, [["a", 4]]);
+    grainCount = details.grains.length / 22;
+    frostCount = details.frost.length / 4;
+  }
+  return { render, setDetails };
 }
 
 async function start() {
@@ -448,7 +474,7 @@ async function start() {
   if (!gl) throw new Error("This animation needs a browser with WebGL 2 enabled.");
   const { scene, data } = await loadScene();
   status.textContent = "Preparing the live graphics…";
-  const render = await makeRenderer(gl, scene, data);
+  const { render, setDetails } = await makeRenderer(gl, scene, data);
   const duration = scene.frames / scene.fps;
   let position = 0;
   let started = 0;
@@ -514,6 +540,15 @@ async function start() {
   controls.disabled = false;
   status.hidden = true;
   setPlaying(!reducedMotion.matches);
+  fetchSceneBytes("./detail.bin.gz")
+    .then((stream) => unpack(stream, scene.detail))
+    .then((details) => {
+      if (lost) return;
+      setDetails(details);
+      lastFrame = -1;
+      display(position);
+    })
+    .catch((error) => console.warn("The optional high-density particles could not be loaded.", error));
 }
 
 start().catch((error) => {

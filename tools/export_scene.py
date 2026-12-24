@@ -169,14 +169,22 @@ def export(source_path, target):
         "frost": frost, "snow": np.column_stack(snow)[::2], "frames": frames, "poses": poses,
         "shards": shards, "spriteOffsets": offsets, "sprites": np.concatenate(sprites),
     }
-    metadata = {}
-    with gzip.open(target / "scene.bin.gz", "wb", compresslevel=5) as out:
-        cursor = 0
-        for name, value in arrays.items():
-            data = np.asarray(value, dtype="<f4").ravel()
-            out.write(data.tobytes())
-            metadata[name] = [cursor, len(data)]
-            cursor += len(data)
+    def pack(filename, values):
+        metadata = {}
+        with (target / filename).open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", compresslevel=6, mtime=0) as out:
+            cursor = 0
+            for name, value in values.items():
+                use_half = name in {"grains", "frost", "snow", "where", "poses", "sprites"}
+                data = np.asarray(value, dtype="<f2" if use_half else "<f4").ravel()
+                metadata[name] = [cursor, len(data), 2 if use_half else 4]
+                out.write(data.tobytes())
+                cursor += data.nbytes
+        return metadata
+
+    detail = pack("detail.bin.gz", {key: arrays[key] for key in ("grains", "frost")})
+    arrays["grains"] = arrays["grains"][:6000]
+    arrays["frost"] = arrays["frost"][::7]
+    metadata = pack("core.bin.gz", arrays)
 
     shaders = {}
     names = ("QUAD", "WORLD", "GEM", "ICE_VS", "ICE_FS", "GRAIN_VS", "GRAIN_FS",
@@ -201,7 +209,7 @@ def export(source_path, target):
             shader = shader.replace("col = C;", "col = C * uGain;")
             shader = shader.replace("gl_PointSize = uPointScale * 5.;", "gl_PointSize = uPointScale * 5.;\n    col *= uGain;")
         shaders[name] = shader
-    manifest = dict(arrays=metadata, uniforms=uniform_names, shaders=shaders, fps=original.FPS,
+    manifest = dict(arrays=metadata, detail=detail, uniforms=uniform_names, shaders=shaders, fps=original.FPS,
                     frames=original.FRAMES, beats=original.BEATS, tFree=original.T_FREE,
                     solid=original.SOLID0, fieldEnd=original.FIELD_END, parts=len(parts),
                     mirrors=[original.curve(i / original.FPS, (3.2, .17), (6.2, .42),
