@@ -127,16 +127,25 @@ def export(source_path, target):
     scene.p_sprite = scene.v_sprite = scene.v_frost = Program()
     scene.pose_buf, scene.sprite_buf = Buffer(), Buffer()
     scene.snowfall = lambda *_: np.empty((0, 8))
+    sprite_positions = []
+
+    def track_sprite_projection(points, camera):
+        x, y, depth = original.Scene.project(points, camera)
+        sprite_positions.append(np.column_stack([points, depth]))
+        return x, y, depth
+
+    scene.project = track_sprite_projection
     scene.quad = scene.draw_grains = lambda *_: None
     scene.draw_ice = lambda _time, _cam, _mirror, shared: scene.p_ice.values.update(shared)
     scene.finish = lambda: None
     scene.put = lambda program, **values: program.values.update(values)
 
-    frames, poses, shards, sprites, offsets = [], [], [], [], [0]
+    frames, poses, shards, sprites, sprite_world, offsets = [], [], [], [], [], [0]
     uniform_names = None
     for i in range(original.FRAMES):
         t = i / original.FPS
         scene.p_gem["SH"].data = original.SIDES.astype("f4").tobytes()
+        sprite_positions.clear()
         scene.render(t)
         values = {**scene.p_grain.values, **scene.p_world.values, **scene.p_frost.values}
         if uniform_names is None:
@@ -146,6 +155,8 @@ def export(source_path, target):
         shards.append(np.frombuffer(scene.p_gem["SH"].data, dtype="f4"))
         sprite = np.frombuffer(scene.sprite_buf.data, dtype="f4")
         sprites.append(sprite)
+        if sprite_positions:
+            sprite_world.append(np.concatenate(sprite_positions)[:len(sprite) // 8])
         offsets.append(offsets[-1] + len(sprite) // 8)
 
     # Preserve every field flower and the original main mesh. Thin particle counts
@@ -168,13 +179,14 @@ def export(source_path, target):
         "body": original.BODY, "grains": np.column_stack([grains[sample], normals[sample]]),
         "frost": frost, "snow": np.column_stack(snow)[::2], "frames": frames, "poses": poses,
         "shards": shards, "spriteOffsets": offsets, "sprites": np.concatenate(sprites),
+        "spriteWorld": np.concatenate(sprite_world),
     }
     def pack(filename, values):
         metadata = {}
         with (target / filename).open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", compresslevel=6, mtime=0) as out:
             cursor = 0
             for name, value in values.items():
-                use_half = name in {"grains", "frost", "snow", "where", "poses", "sprites"}
+                use_half = name in {"grains", "frost", "snow", "where", "poses", "sprites", "spriteWorld"}
                 data = np.asarray(value, dtype="<f2" if use_half else "<f4").ravel()
                 metadata[name] = [cursor, len(data), 2 if use_half else 4]
                 out.write(data.tobytes())
@@ -191,6 +203,21 @@ def export(source_path, target):
              "FROST_VS", "SPRITE_VS", "SPRITE_FS", "DOWN", "UP", "FINAL")
     for name in names:
         shader = web_shader(getattr(original, name))
+        if name == "WORLD":
+            shader = shader.replace("out vec4 o;", "uniform vec3 uTouch;\nout vec4 o;")
+            shader = shader.replace(
+                "    // light of the crystal on the ice",
+                """    if (uTouch.z >= 0.) {
+        float age = uTouch.z, distanceFromTouch = length(g-uTouch.xy);
+        float radius = 3.1*age;
+        float wavefront = distanceFromTouch-radius;
+        float band = exp(-sq(wavefront/(.037+.08*age)));
+        float tail = exp(-sq((wavefront+.24+.22*age)/(.055+.10*age)));
+        float glint = .38+.62*vn(g*19.);
+        c += vec3(.13, .55, .95)*(band+.32*tail)*glint*exp(-age*1.45)*nr;
+    }
+    // light of the crystal on the ice""",
+            )
         if name == "GEM":
             # Vary these loop bounds at runtime so drivers do not expand the
             # nested crystal ray tracer into a very large shader on startup.
