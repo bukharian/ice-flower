@@ -3,34 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A crystal hits a frozen lake and blooms into an ice flower in a seamless animated loop.">
+  <meta name="description" content="Watch a crystal strike a frozen lake and bloom into an ice flower, rendered live in WebGL.">
   <meta name="theme-color" content="#080f1a">
   <title>Ice Flower</title>
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #080f1a; color: #e8f3ff; }
-    body { margin: 0; }
-    main { box-sizing: border-box; min-height: 100svh; max-width: 65rem; margin: auto; padding: 2rem 1.25rem; display: grid; align-content: center; gap: 1.5rem 3rem; }
-    h1 { font-family: Georgia, serif; font-size: clamp(3rem, 9vw, 6.5rem); font-weight: 400; letter-spacing: -.06em; line-height: .98; margin: 0; }
-    p { color: #b6c9dd; max-width: 34ch; margin: 1rem 0; line-height: 1.55; }
-    a { color: #c4eaff; text-underline-offset: .25em; }
-    a:focus-visible, video:focus-visible { outline: 2px solid #c4eaff; outline-offset: 4px; }
-    video { display: block; width: min(100%, 24rem, 49svh); height: auto; margin-inline: auto; background: #101c2c; border-radius: .5rem; }
-    @media (min-width: 48rem) {
-      main { grid-template-columns: 1fr auto; align-items: center; }
-    }
-  </style>
+  <link rel="stylesheet" href="./site.css">
+  <script type="module" src="./animation.js"></script>
 </head>
 <body>
   <main>
     <header>
       <h1>Ice Flower</h1>
       <p>A crystal strikes a frozen lake, opens into a flower, and wakes the lake with its heartbeat.</p>
-      <a href="https://github.com/koinoxlovesentropy/ice-flower">View source on GitHub</a>
+      <a href="https://github.com/koinoxlovesentropy/ice-flower">Original project on GitHub</a>
     </header>
-    <video width="1080" height="1920" controls loop muted playsinline preload="metadata" poster="cover.jpg" aria-label="Ice Flower animated loop">
-      <source src="ice-flower.mp4" type="video/mp4">
-      <a href="ice-flower.mp4">Download the Ice Flower animation</a>
-    </video>
+    <section class="player" aria-label="Live Ice Flower animation">
+      <div class="stage">
+        <canvas width="405" height="720" aria-label="A crystal blooms on a frozen lake beneath the northern lights"></canvas>
+        <p id="status" role="status">Loading live scene…</p>
+      </div>
+      <fieldset disabled aria-label="Animation controls">
+        <button type="button" id="playback">Play</button>
+        <button type="button" id="restart">Restart</button>
+        <label class="timeline">
+          <span class="sr-only">Seek animation</span>
+          <input id="seek" type="range" min="0" max="16.37" value="0" step="0.01">
+        </label>
+        <span id="time" class="time" aria-hidden="true">0.0 s</span>
+      </fieldset>
+    </section>
   </main>
+  <noscript><p class="no-script">Enable JavaScript to run the live scene.</p></noscript>
 </body>
 </html>

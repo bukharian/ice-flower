@@ -1,0 +1,92 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  color: #e8f3ff;
+  background: #080f1a;
+}
+body {
+  margin: 0;
+  background: radial-gradient(ellipse at 64% 45%, #172941 0%, #080f1a 63%);
+}
+main {
+  box-sizing: border-box;
+  min-height: 100svh;
+  max-width: 69rem;
+  padding: 2rem max(1.25rem, 4vw);
+  margin: auto;
+  display: grid;
+  align-content: center;
+  align-items: center;
+  gap: clamp(1.5rem, 6vw, 5rem);
+}
+h1 {
+  font: 400 clamp(3.2rem, 10vw, 7.1rem)/.95 Georgia, serif;
+  letter-spacing: -.06em;
+  margin: 0;
+}
+header p {
+  color: #b6c9dd;
+  max-width: 33ch;
+  line-height: 1.6;
+  margin: 1rem 0;
+}
+a { color: #c4eaff; text-underline-offset: .25em; }
+:focus-visible { outline: 2px solid #c4eaff; outline-offset: 3px; }
+.player { width: min(100%, 26rem, 47svh); margin-inline: auto; }
+.stage {
+  position: relative;
+  aspect-ratio: 9/16;
+  overflow: hidden;
+  border-radius: .55rem;
+  isolation: isolate;
+  background: #0b1726 url("./cover.jpg") center/cover;
+  box-shadow: 0 1.8rem 5rem #040813a0, 0 0 0 1px #adccec31;
+}
+canvas { display: block; width: 100%; height: 100%; opacity: 0; }
+canvas[data-rendering="ready"] { opacity: 1; }
+#status {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+  padding: .85rem;
+  text-align: center;
+  color: #e8f3ff;
+  background: #080f1ae8;
+}
+fieldset {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  margin: .85rem 0 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+button {
+  color: #e8f3ff;
+  background: #14253a;
+  border: 1px solid #6788ab;
+  border-radius: .3rem;
+  font: inherit;
+  font-size: .875rem;
+  padding: .5rem;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #233a53; }
+#playback { min-width: 3.5rem; }
+.timeline { flex: 1; min-width: 0; display: flex; }
+input { width: 100%; min-width: 0; margin: 0; accent-color: #afdcff; }
+.time { min-width: 3.1rem; color: #c1d3e7; text-align: right; font: .8rem monospace; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.no-script { text-align: center; }
+@media (min-width: 48rem) {
+  main { grid-template-columns: 1fr auto; }
+}
+@media (max-width: 47.99rem) {
+  header { text-align: center; }
+  header p { margin-inline: auto; }
+  .player { width: min(100%, 23rem); }
+}
