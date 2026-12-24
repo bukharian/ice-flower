@@ -6,11 +6,67 @@ const seek = document.querySelector("#seek");
 const time = document.querySelector("#time");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
+async function fetchSceneBytes() {
+  const blockSize = 256 * 1024;
+  const request = (index, signal) => {
+    const begin = index * blockSize;
+    return fetch(`./scene.bin.gz?block=${index}`, {
+      headers: { Range: `bytes=${begin}-${begin + blockSize - 1}` },
+      signal,
+    });
+  };
+
+  async function block(index) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await request(index, AbortSignal.timeout(24000));
+        if (response.status === 206) {
+          const bytes = await response.arrayBuffer();
+          return { bytes, range: response.headers.get("Content-Range") };
+        }
+        if (index === 0 && response.ok) return { full: response.body };
+        throw new Error("Scene data request returned " + response.status);
+      } catch (error) {
+        if (attempt === 2) throw error;
+      }
+    }
+  }
+
+  const first = await block(0);
+  if (first.full) return first.full;
+  const declared = first.range?.match(/^bytes 0-([0-9]+)\/([0-9]+)$/);
+  if (!declared || Number(declared[1]) + 1 !== first.bytes.byteLength) {
+    throw new Error("The scene data range is invalid.");
+  }
+  const size = Number(declared[2]);
+  const result = new Uint8Array(size);
+  result.set(new Uint8Array(first.bytes));
+  const count = Math.ceil(size / blockSize);
+  let next = 1;
+  let loaded = first.bytes.byteLength;
+  async function download() {
+    while (next < count) {
+      const index = next++;
+      const part = await block(index);
+      const from = index * blockSize;
+      const to = Math.min(size, from + blockSize);
+      if (part.range !== `bytes ${from}-${to - 1}/${size}` || part.bytes.byteLength !== to - from) {
+        throw new Error("A scene data block was incomplete.");
+      }
+      result.set(new Uint8Array(part.bytes), from);
+      loaded += part.bytes.byteLength;
+      status.textContent = `Loading live scene… ${Math.floor(100 * loaded / size)}%`;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(12, count - 1) }, download));
+  return new Blob([result]).stream();
+}
+
 async function loadScene() {
-  const [manifest, binary] = await Promise.all([fetch("./scene.json"), fetch("./scene.bin.gz")]);
-  if (!manifest.ok || !binary.ok) throw new Error("The scene files could not be loaded.");
+  const [manifest, compressed] = await Promise.all([fetch("./scene.json"), fetchSceneBytes()]);
+  if (!manifest.ok) throw new Error("The scene files could not be loaded.");
   const scene = await manifest.json();
-  const bytes = await new Response(binary.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  const bytes = await new Response(compressed.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   const data = Object.fromEntries(Object.entries(scene.arrays).map(
     ([name, [offset, length]]) => [name, new Float32Array(bytes, offset * 4, length)],
   ));
